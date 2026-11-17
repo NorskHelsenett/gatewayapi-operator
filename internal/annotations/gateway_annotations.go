@@ -28,6 +28,10 @@ const (
 	// Value type: string
 	AnnotationIPAMAddresses = "ipam.vitistack.io/addresses"
 
+	// AnnotationIPAMSecret specifies the secret used by IPAM
+	// Value type: string
+	AnnotationIPAMSecret = "ipam.vitistack.io/secret"
+
 	// AnnotationIPAMRetentionPeriodDays specifies how many days the IPAM lease is retained after the gateway is deleted
 	// Value type: integer (as string)
 	AnnotationIPAMRetentionPeriodDays = "ipam.vitistack.io/retention-period-days"

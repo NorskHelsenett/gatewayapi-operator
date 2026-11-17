@@ -58,6 +58,7 @@ argocd      hnet-private-argo   eg                True         3s
 | `gatewayapi-operator.vitistack.io/cluster-issuer` | cert-manager cluster issuer | Yes | `internpki` |
 | `ipam.vitistack.io/zone` | IPAM zone for the gateway | Yes | `hnet-private` |
 | `ipam.vitistack.io/address` | Request a specific IP address. Mirrored to the gateway's `spec.infrastructure.annotations` | Yes | Not applied |
+| `ipam.vitistack.io/secret` | Kubernetes Secret name IPAM should use, e.g. `ipam-secret` | Yes | Not applied |
 | `dns.nhn.no/ignore` | Set to `"true"` to stop DNS updates for this HTTPRoute | Yes | Not applied |
 | `dns.nhn.no/override-infrastructure` | JSON specifying which DNS infrastructure to use, e.g. `'{"infrastructure":["<infrastructure>"]}'` | Yes | Not applied |
 | `dns.nhn.no/override-ttl` | Override the default TTL for the DNS zone (seconds) | Yes | Not applied |
@@ -70,8 +71,8 @@ supported, not prefixes, and `ipam.vitistack.io/` keys are reserved. All routes 
 value for a key, and changing a value restarts the gateway's Envoy pods.
 
 The operator refuses to start if more than 8 keys are configured. Gateway API allows at most 16 entries in
-`spec.infrastructure.annotations`, and the operator uses up to 4 of them for IPAM (`zone`, `ip-family`,
-`addresses`, `retention-period-days`). That leaves a technical ceiling of 12; the limit of 8 keeps a margin
+`spec.infrastructure.annotations`, and the operator uses up to 5 of them for IPAM (`zone`, `ip-family`,
+`addresses`, `secret`, `retention-period-days`). That leaves a technical ceiling of 11; the limit of 8 keeps a margin
 below it so new IPAM settings can be added without Gateway updates being rejected.
 
 Values longer than 4096 characters (the Gateway API limit) are rejected by the webhook and skipped by the

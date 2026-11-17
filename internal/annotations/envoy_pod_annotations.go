@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// maxEnvoyPodAnnotations stays below the ceiling of 12: Gateway API allows 16 infrastructure annotations and IPAM uses up to 4.
+// maxEnvoyPodAnnotations stays below the ceiling of 11: Gateway API allows 16 infrastructure annotations and IPAM uses up to 5.
 const maxEnvoyPodAnnotations = 8
 
 const (
