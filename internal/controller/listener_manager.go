@@ -11,6 +11,7 @@ import (
 
 	"github.com/NorskHelsenett/gatewayapi-operator/internal/annotations"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -131,6 +132,10 @@ func (r *HTTPRouteReconciler) collectListenersForGateway(
 	for httpHostname := range httpHostnameSet {
 		listeners = append(listeners, r.createHTTPListener(httpHostname))
 	}
+
+	slices.SortFunc(listeners, func(a, b gatewayv1.Listener) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
 
 	log.Info("Collected listeners for Gateway",
 		"gateway", gatewayName,
@@ -309,6 +314,7 @@ func (r *HTTPRouteReconciler) createHTTPListener(
 // It returns (true, nil) when the Gateway was deleted or is already gone (e.g. due to concurrent deletion),
 // so callers can skip any post-update work that assumes the Gateway still exists.
 // When no listeners remain, it also deletes any associated ClientTrafficPolicy.
+// Gateway updates are skipped when the desired spec and annotations are unchanged.
 func (r *HTTPRouteReconciler) updateGatewayListeners(
 	ctx context.Context,
 	gateway *gatewayv1.Gateway,
@@ -356,6 +362,8 @@ func (r *HTTPRouteReconciler) updateGatewayListeners(
 			}
 			return err
 		}
+		before := latest.DeepCopy()
+
 		// Update the listeners array before updating the object
 		latest.Spec.Listeners = newListeners
 		if syncErr := syncEnvoyPodAnnotations(&latest, r.EnvoyPodAnnotations, envoyPodAnnotations); syncErr != nil {
@@ -369,7 +377,17 @@ func (r *HTTPRouteReconciler) updateGatewayListeners(
 		// Update the gateway's GatewayClass
 		UpdateGatewayClass(&latest)
 
-		return r.Update(ctx, &latest)
+		if equality.Semantic.DeepEqual(before.Spec, latest.Spec) &&
+			equality.Semantic.DeepEqual(before.Annotations, latest.Annotations) {
+			log.V(1).Info("Gateway up-to-date, skipping update", "gateway", gatewayName)
+			return nil
+		}
+
+		if err := r.Update(ctx, &latest); err != nil {
+			return err
+		}
+		log.Info("Updated Gateway listeners", "gateway", gatewayName, "listeners", len(newListeners))
+		return nil
 	})
 
 	if err != nil {
@@ -381,7 +399,6 @@ func (r *HTTPRouteReconciler) updateGatewayListeners(
 		log.Info("Gateway already deleted", "name", gateway.Name)
 		return true, nil
 	}
-	log.Info("Updated Gateway listeners", "gateway", gatewayName, "listeners", len(newListeners))
 	return false, nil
 
 }
