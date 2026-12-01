@@ -97,6 +97,13 @@ func (v *HTTPRouteCustomValidator) ValidateCreate(ctx context.Context, httproute
 		return nil, err
 	}
 
+	// Validate that the IPAM secret matches the existing Gateway
+	err = validations.ValidateIPAMSecret(httproute, referredGateway)
+	if err != nil {
+		httproutelog.Info("Rejecting HTTPRoute creation", "name", httproute.GetName(), "reason", err.Error())
+		return nil, err
+	}
+
 	// Validate that retention-period-days does not conflict with the existing Gateway (only enforced when both are set)
 	err = validations.ValidateRetentionPeriod(httproute, referredGateway)
 	if err != nil {
@@ -159,6 +166,13 @@ func (v *HTTPRouteCustomValidator) ValidateUpdate(ctx context.Context, oldRoute,
 
 	// Validate that addresses are the same on HTTPRoute and Gateway
 	err = validations.ValidateAddresses(httproute, referredGateway)
+	if err != nil {
+		httproutelog.Info("Rejecting HTTPRoute update", "name", httproute.GetName(), "reason", err.Error())
+		return nil, err
+	}
+
+	// Validate that the IPAM secret matches the existing Gateway
+	err = validations.ValidateIPAMSecret(httproute, referredGateway)
 	if err != nil {
 		httproutelog.Info("Rejecting HTTPRoute update", "name", httproute.GetName(), "reason", err.Error())
 		return nil, err

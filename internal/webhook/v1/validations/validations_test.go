@@ -281,6 +281,48 @@ func TestValidateAddresses_Mismatch(t *testing.T) {
 	}
 }
 
+// ---- ValidateIPAMSecret ----
+
+func TestValidateIPAMSecret_Matching(t *testing.T) {
+	route := newHTTProute(map[string]string{annotations.AnnotationIPAMSecret: "ipam-secret"})
+	gw := newGatewayWithInfraAnn(map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue{
+		annotations.AnnotationIPAMSecret: "ipam-secret",
+	})
+	if err := validations.ValidateIPAMSecret(route, gw); err != nil {
+		t.Errorf("expected nil error for matching IPAM secrets, got %v", err)
+	}
+}
+
+func TestValidateIPAMSecret_MissingOrMismatch(t *testing.T) {
+	tests := []struct {
+		name          string
+		routeSecret   string
+		gatewaySecret string
+	}{
+		{name: "route omits gateway secret", gatewaySecret: "ipam-secret"},
+		{name: "gateway omits route secret", routeSecret: "ipam-secret"},
+		{name: "different secrets", routeSecret: "route-secret", gatewaySecret: "gateway-secret"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			route := newHTTProute(nil)
+			if tt.routeSecret != "" {
+				route.Annotations = map[string]string{annotations.AnnotationIPAMSecret: tt.routeSecret}
+			}
+			gw := newGatewayWithInfraAnn(nil)
+			if tt.gatewaySecret != "" {
+				gw.Spec.Infrastructure.Annotations = map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue{
+					annotations.AnnotationIPAMSecret: gatewayv1.AnnotationValue(tt.gatewaySecret),
+				}
+			}
+			if err := validations.ValidateIPAMSecret(route, gw); err == nil {
+				t.Error("expected error for non-matching IPAM secrets, got nil")
+			}
+		})
+	}
+}
+
 // ---- ValidateRetentionPeriod ----
 
 func TestValidateRetentionPeriod_NeitherSet(t *testing.T) {

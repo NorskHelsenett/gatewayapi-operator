@@ -21,6 +21,7 @@ func (r *HTTPRouteReconciler) ensureGateway(
 	ipFamily string,
 	clusterIssuer string,
 	ipamAddresses string,
+	ipamSecret string,
 	ipamRetentionPeriodDays string,
 ) error {
 	log := logf.FromContext(ctx)
@@ -36,7 +37,7 @@ func (r *HTTPRouteReconciler) ensureGateway(
 		if errors.IsNotFound(err) {
 			// Gateway doesn't exist, create it
 			log.Info("Creating new Gateway", "gateway", gatewayName, "namespace", gatewayNamespace)
-			created, err := r.createGateway(ctx, gatewayName, gatewayNamespace, ipamZone, ipFamily, clusterIssuer, ipamAddresses, ipamRetentionPeriodDays)
+			created, err := r.createGateway(ctx, gatewayName, gatewayNamespace, ipamZone, ipFamily, clusterIssuer, ipamAddresses, ipamSecret, ipamRetentionPeriodDays)
 			if err != nil {
 				return err
 			}
@@ -85,6 +86,20 @@ func (r *HTTPRouteReconciler) ensureGateway(
 		return errors.NewBadRequest("HTTPRoute IPAM addresses mismatch: Gateway has addresses '" + gatewayInfraAddresses + "' but HTTPRoute requires '" + ipamAddresses + "'")
 	}
 
+	gatewayInfraSecret := ""
+	if gateway.Spec.Infrastructure != nil && gateway.Spec.Infrastructure.Annotations != nil {
+		gatewayInfraSecret = string(gateway.Spec.Infrastructure.Annotations[annotations.AnnotationIPAMSecret])
+	}
+	if ipamSecret != gatewayInfraSecret {
+		if gatewayInfraSecret == "" {
+			return errors.NewBadRequest("HTTPRoute specifies IPAM secret '" + ipamSecret + "' but Gateway was not created with a secret annotation; all routes on this gateway must omit it")
+		}
+		if ipamSecret == "" {
+			return errors.NewBadRequest("Gateway has IPAM secret '" + gatewayInfraSecret + "'; all routes on this gateway must set annotation " + string(annotations.AnnotationIPAMSecret))
+		}
+		return errors.NewBadRequest("HTTPRoute IPAM secret mismatch: Gateway has secret '" + gatewayInfraSecret + "' but HTTPRoute requires '" + ipamSecret + "'")
+	}
+
 	gatewayInfraRetention := ""
 	if gateway.Spec.Infrastructure != nil && gateway.Spec.Infrastructure.Annotations != nil {
 		gatewayInfraRetention = string(gateway.Spec.Infrastructure.Annotations[annotations.AnnotationIPAMRetentionPeriodDays])
@@ -128,6 +143,7 @@ func (r *HTTPRouteReconciler) createGateway(
 	ipFamily string,
 	clusterIssuer string,
 	ipamAddresses string,
+	ipamSecret string,
 	ipamRetentionPeriodDays string,
 ) (*gatewayv1.Gateway, error) {
 	log := logf.FromContext(ctx)
@@ -150,7 +166,7 @@ func (r *HTTPRouteReconciler) createGateway(
 		Spec: gatewayv1.GatewaySpec{
 			Listeners: listeners,
 			Infrastructure: &gatewayv1.GatewayInfrastructure{
-				Annotations: buildInfrastructureAnnotations(ipamZone, ipFamily, ipamAddresses, ipamRetentionPeriodDays),
+				Annotations: buildInfrastructureAnnotations(ipamZone, ipFamily, ipamAddresses, ipamSecret, ipamRetentionPeriodDays),
 			},
 		},
 	}
@@ -199,6 +215,20 @@ func (r *HTTPRouteReconciler) createGateway(
 					return nil, errors.NewBadRequest("Gateway has IPAM addresses '" + concurrentGatewayAddresses + "'; all routes on this gateway must set annotation " + string(annotations.AnnotationIPAMAddresses))
 				}
 				return nil, errors.NewBadRequest("HTTPRoute IPAM addresses mismatch: Gateway has addresses '" + concurrentGatewayAddresses + "' but HTTPRoute requires '" + ipamAddresses + "'")
+			}
+
+			concurrentGatewaySecret := ""
+			if existing.Spec.Infrastructure != nil && existing.Spec.Infrastructure.Annotations != nil {
+				concurrentGatewaySecret = string(existing.Spec.Infrastructure.Annotations[annotations.AnnotationIPAMSecret])
+			}
+			if ipamSecret != concurrentGatewaySecret {
+				if concurrentGatewaySecret == "" {
+					return nil, errors.NewBadRequest("HTTPRoute specifies IPAM secret '" + ipamSecret + "' but Gateway was not created with a secret annotation; all routes on this gateway must omit it")
+				}
+				if ipamSecret == "" {
+					return nil, errors.NewBadRequest("Gateway has IPAM secret '" + concurrentGatewaySecret + "'; all routes on this gateway must set annotation " + string(annotations.AnnotationIPAMSecret))
+				}
+				return nil, errors.NewBadRequest("HTTPRoute IPAM secret mismatch: Gateway has secret '" + concurrentGatewaySecret + "' but HTTPRoute requires '" + ipamSecret + "'")
 			}
 
 			concurrentGatewayRetention := ""
@@ -267,14 +297,17 @@ func (r *HTTPRouteReconciler) updateGatewayRetentionPeriod(
 }
 
 // buildInfrastructureAnnotations constructs the Gateway.Spec.Infrastructure.Annotations map.
-// ipamAddresses is optional; it is omitted when empty.
-func buildInfrastructureAnnotations(ipamZone, ipFamily, ipamAddresses, ipamRetentionPeriodDays string) map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue {
+// Optional annotations are omitted when empty.
+func buildInfrastructureAnnotations(ipamZone, ipFamily, ipamAddresses, ipamSecret, ipamRetentionPeriodDays string) map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue {
 	m := map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue{
 		annotations.AnnotationIPAMZone: gatewayv1.AnnotationValue(ipamZone),
 		annotations.AnnotationIpFamily: gatewayv1.AnnotationValue(ipFamily),
 	}
 	if ipamAddresses != "" {
 		m[annotations.AnnotationIPAMAddresses] = gatewayv1.AnnotationValue(ipamAddresses)
+	}
+	if ipamSecret != "" {
+		m[annotations.AnnotationIPAMSecret] = gatewayv1.AnnotationValue(ipamSecret)
 	}
 	if ipamRetentionPeriodDays != "" {
 		m[annotations.AnnotationIPAMRetentionPeriodDays] = gatewayv1.AnnotationValue(ipamRetentionPeriodDays)
