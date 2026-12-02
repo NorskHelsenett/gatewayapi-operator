@@ -8,10 +8,13 @@ import (
 	"time"
 
 	"github.com/NorskHelsenett/gatewayapi-operator/internal/annotations"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -37,6 +40,148 @@ func newRoute(name string, created time.Time, ann map[string]string) *gatewayv1.
 			},
 			Hostnames: []gatewayv1.Hostname{gatewayv1.Hostname(name + ".example.com")},
 		},
+	}
+}
+
+func TestCollectListenersForGatewaySortsListeners(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := gatewayv1.Install(scheme); err != nil {
+		t.Fatal(err)
+	}
+	https := newRoute("https", time.Now(), map[string]string{})
+	https.Spec.Hostnames = []gatewayv1.Hostname{"z.example.com", "b.example.com"}
+	http := newRoute("http", time.Now(), map[string]string{annotations.AnnotationHttpOnlyListener: "true"})
+	http.Spec.Hostnames = []gatewayv1.Hostname{"a.example.com"}
+	r := &HTTPRouteReconciler{
+		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(https, http).Build(),
+	}
+
+	want := []gatewayv1.SectionName{"a.example.com-http", "b.example.com", "z.example.com"}
+	for range 10 {
+		listeners, _, _, _, _, err := r.collectListenersForGateway(context.Background(), "gw", "team")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(listeners) != len(want) {
+			t.Fatalf("got %d listeners, want %d", len(listeners), len(want))
+		}
+		for i, name := range want {
+			if listeners[i].Name != name {
+				t.Errorf("listener %d = %q, want %q", i, listeners[i].Name, name)
+			}
+		}
+	}
+}
+
+func TestUpdateGatewayListenersSkipsUnchangedGateway(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := gatewayv1.Install(scheme); err != nil {
+		t.Fatal(err)
+	}
+	route := newRoute("route", time.Now(), map[string]string{
+		splunkIndex:                     "team_a",
+		annotations.AnnotationDnsIgnore: "true",
+	})
+	r := &HTTPRouteReconciler{}
+	desired := &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "gw",
+			Namespace: "team",
+			Annotations: map[string]string{
+				annotations.AnnotationDnsIgnore:                  "route.example.com",
+				annotations.AnnotationManagedEnvoyPodAnnotations: splunkIndex,
+				"example.com/unmanaged":                          "preserved",
+			},
+		},
+		Spec: gatewayv1.GatewaySpec{
+			GatewayClassName: hnetGatewayClassName,
+			Listeners:        []gatewayv1.Listener{r.createHTTPSListener("route.example.com", "team")},
+			Infrastructure: &gatewayv1.GatewayInfrastructure{
+				Annotations: map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue{
+					splunkIndex:                    "team_a",
+					annotations.AnnotationIPAMZone: "hnet",
+				},
+			},
+		},
+	}
+
+	for _, tt := range []struct {
+		name        string
+		mutate      func(*gatewayv1.Gateway)
+		wantUpdates int
+	}{
+		{name: "already in sync"},
+		{
+			name:        "listener changed",
+			mutate:      func(gw *gatewayv1.Gateway) { gw.Spec.Listeners[0].Port = 8443 },
+			wantUpdates: 1,
+		},
+		{
+			name: "annotation added",
+			mutate: func(gw *gatewayv1.Gateway) {
+				delete(gw.Annotations, annotations.AnnotationDnsIgnore)
+			},
+			wantUpdates: 1,
+		},
+		{
+			name: "annotation removed",
+			mutate: func(gw *gatewayv1.Gateway) {
+				gw.Annotations[annotations.AnnotationOverrideTTL] = `{"route.example.com":"60"}`
+			},
+			wantUpdates: 1,
+		},
+		{
+			name: "infrastructure annotation changed",
+			mutate: func(gw *gatewayv1.Gateway) {
+				gw.Spec.Infrastructure.Annotations[splunkIndex] = "old-index"
+			},
+			wantUpdates: 1,
+		},
+		{
+			name:        "gateway class changed",
+			mutate:      func(gw *gatewayv1.Gateway) { gw.Spec.GatewayClassName = legacyGatewayClassName },
+			wantUpdates: 1,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			gw := desired.DeepCopy()
+			if tt.mutate != nil {
+				tt.mutate(gw)
+			}
+			updates := 0
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(route, gw).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+						updates++
+						return c.Update(ctx, obj, opts...)
+					},
+				}).Build()
+			r := &HTTPRouteReconciler{
+				Client:              c,
+				EnvoyPodAnnotations: []string{splunkIndex},
+			}
+			ctx := context.Background()
+			for range 3 {
+				deleted, err := r.updateGatewayListeners(ctx, gw, gw.Namespace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if deleted {
+					t.Fatal("Gateway was unexpectedly deleted")
+				}
+			}
+			if updates != tt.wantUpdates {
+				t.Errorf("got %d updates, want %d", updates, tt.wantUpdates)
+			}
+			var got gatewayv1.Gateway
+			if err := c.Get(ctx, client.ObjectKeyFromObject(gw), &got); err != nil {
+				t.Fatal(err)
+			}
+			if !equality.Semantic.DeepEqual(got.Spec, desired.Spec) ||
+				!equality.Semantic.DeepEqual(got.Annotations, desired.Annotations) {
+				t.Errorf("Gateway did not converge to desired state: %+v", got)
+			}
+		})
 	}
 }
 
