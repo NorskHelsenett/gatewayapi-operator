@@ -79,8 +79,10 @@ certmanager:
 networkPolicy:
   enable: false
 
-# [PQC]: Enables post quantum cryptography via the ClientTrafficPolicy Envoy CRD
 envoy:
+  # Manage the Envoy ClientTrafficPolicy, including PQC and removal of the incoming
+  # X-Forwarded-For header early in request processing.
+  # This removal is added without replacing other early request header rules.
   pqc: true
   # HTTPRoute annotation keys (exact keys, at most 8) copied to the Gateway's spec.infrastructure.annotations,
   # which Envoy Gateway puts on the shared Envoy pods. Changing a value restarts the Envoy pods of that Gateway.
