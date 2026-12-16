@@ -184,7 +184,13 @@ func (r *HTTPRouteReconciler) ensureClientTrafficPolicy(
 			earlyHeaders := latest.Spec.Headers.EarlyRequestHeaders
 			earlyHeaders.Remove = append(earlyHeaders.Remove, forwardedForHeader)
 		}
-		latest.Spec.Timeout = desired.Spec.Timeout
+		if latest.Spec.Timeout == nil {
+			latest.Spec.Timeout = &egv1a1.ClientTimeout{}
+		}
+		if latest.Spec.Timeout.HTTP == nil {
+			latest.Spec.Timeout.HTTP = &egv1a1.HTTPClientTimeout{}
+		}
+		latest.Spec.Timeout.HTTP.IdleTimeout = desired.Spec.Timeout.HTTP.IdleTimeout
 		if !hasControllerOwnerRef(latest, gateway.UID) {
 			if err := controllerutil.SetControllerReference(gateway, latest, r.Scheme); err != nil {
 				// AlreadyOwnedError is not a conflict; RetryOnConflict will not retry it.

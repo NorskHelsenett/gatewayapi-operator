@@ -66,6 +66,16 @@ func TestEnsureClientTrafficPolicyReconcilesHeaders(t *testing.T) {
 		Remove: []string{"X-Other-Request"},
 	}
 	policy.Spec.Headers.LateResponseHeaders = &egv1a1.HTTPHeaderFilter{Remove: []string{"X-Other"}}
+	requestHeadersReceivedTimeout := gwapiv1.Duration("30s")
+	streamIdleTimeout := gwapiv1.Duration("2m")
+	tcpIdleTimeout := gwapiv1.Duration("5m")
+	policy.Spec.Timeout = &egv1a1.ClientTimeout{
+		HTTP: &egv1a1.HTTPClientTimeout{
+			RequestHeadersReceivedTimeout: &requestHeadersReceivedTimeout,
+			StreamIdleTimeout:             &streamIdleTimeout,
+		},
+		TCP: &egv1a1.TCPClientTimeout{IdleTimeout: &tcpIdleTimeout},
+	}
 	if err := r.Update(ctx, policy); err != nil {
 		t.Fatal(err)
 	}
@@ -73,12 +83,29 @@ func TestEnsureClientTrafficPolicyReconcilesHeaders(t *testing.T) {
 	policy = reconcile(wantWithCustomHeaders)
 
 	policy.Spec.Headers.EarlyRequestHeaders.Remove = []string{"X-Other-Request", "x-forwarded-for"}
-	policy.Spec.Timeout = nil
 	if err := r.Update(ctx, policy); err != nil {
 		t.Fatal(err)
 	}
 	wantWithLowercase := strings.Replace(wantWithCustomHeaders, "X-Forwarded-For", "x-forwarded-for", 1)
 	policy = reconcile(wantWithLowercase)
+	if policy.Spec.Timeout.HTTP.IdleTimeout == nil ||
+		*policy.Spec.Timeout.HTTP.IdleTimeout != clientIdleTimeout {
+		t.Errorf("HTTP idle timeout = %v, want %q", policy.Spec.Timeout.HTTP.IdleTimeout, clientIdleTimeout)
+	}
+	if policy.Spec.Timeout.HTTP.RequestHeadersReceivedTimeout == nil ||
+		*policy.Spec.Timeout.HTTP.RequestHeadersReceivedTimeout != requestHeadersReceivedTimeout {
+		t.Errorf("request headers received timeout = %v, want %q",
+			policy.Spec.Timeout.HTTP.RequestHeadersReceivedTimeout, requestHeadersReceivedTimeout)
+	}
+	if policy.Spec.Timeout.HTTP.StreamIdleTimeout == nil ||
+		*policy.Spec.Timeout.HTTP.StreamIdleTimeout != streamIdleTimeout {
+		t.Errorf("HTTP stream idle timeout = %v, want %q",
+			policy.Spec.Timeout.HTTP.StreamIdleTimeout, streamIdleTimeout)
+	}
+	if policy.Spec.Timeout.TCP == nil || policy.Spec.Timeout.TCP.IdleTimeout == nil ||
+		*policy.Spec.Timeout.TCP.IdleTimeout != tcpIdleTimeout {
+		t.Errorf("TCP idle timeout = %v, want %q", policy.Spec.Timeout.TCP, tcpIdleTimeout)
+	}
 	if got := reconcile(wantWithLowercase); got.ResourceVersion != policy.ResourceVersion {
 		t.Fatal("an up-to-date policy should not be updated")
 	}
