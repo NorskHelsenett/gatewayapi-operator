@@ -4,6 +4,8 @@ import (
 	"context"
 	goerrors "errors"
 	"os"
+	"slices"
+	"strings"
 
 	egv1a1 "github.com/envoyproxy/gateway/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -16,6 +18,8 @@ import (
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
+const forwardedForHeader = "X-Forwarded-For"
+
 // clientTrafficPolicyPQCECDHCurves defines the PQC-prioritised ECDH curves applied
 // to the Gateway via a ClientTrafficPolicy. The order matters: X25519MLKEM768 is
 // preferred (post-quantum hybrid), followed by the classical fallbacks.
@@ -24,6 +28,10 @@ var clientTrafficPolicyPQCECDHCurves = []string{
 	"X25519",
 	"P-256",
 }
+
+// Client idle timeout
+// Reduce from default which is 60 min / 1 hour
+var clientIdleTimeout gwapiv1.Duration = "10m"
 
 // ctpEnabled reports whether ClientTrafficPolicy creation is enabled via the
 // ENABLE_CLIENTTRAFFICPOLICY_PQC environment variable. CTP management is
@@ -36,7 +44,7 @@ func ctpEnabled() bool {
 // ensureClientTrafficPolicy reconciles the ClientTrafficPolicy for the given Gateway.
 //
 // When ENABLE_CLIENTTRAFFICPOLICY_PQC is unset or set to any value other than "false",
-// the CTP is created/updated with the configured PQC ECDH curves.
+// the CTP is created/updated with the operator-managed traffic settings.
 //
 // When the flag is explicitly set to "false" any previously-created CTP is
 // deleted so that disabling the flag is sufficient to clean up all
@@ -90,6 +98,14 @@ func (r *HTTPRouteReconciler) ensureClientTrafficPolicy(
 			ClientIPDetection: &egv1a1.ClientIPDetectionSettings{
 				DirectSourceIP: &egv1a1.DirectSourceIPSettings{},
 			},
+			Headers: &egv1a1.HeaderSettings{
+				EarlyRequestHeaders: &egv1a1.HTTPHeaderFilter{Remove: []string{forwardedForHeader}},
+			},
+			Timeout: &egv1a1.ClientTimeout{
+				HTTP: &egv1a1.HTTPClientTimeout{
+					IdleTimeout: &clientIdleTimeout,
+				},
+			},
 		},
 	}
 
@@ -138,7 +154,12 @@ func (r *HTTPRouteReconciler) ensureClientTrafficPolicy(
 		stringSlicesEqual(existing.Spec.TLS.ECDHCurves, clientTrafficPolicyPQCECDHCurves) &&
 		targetRefsEqual(existing.Spec.PolicyTargetReferences.TargetRefs, desired.Spec.PolicyTargetReferences.TargetRefs) &&
 		existing.Spec.ClientIPDetection != nil &&
-		existing.Spec.ClientIPDetection.DirectSourceIP != nil
+		existing.Spec.ClientIPDetection.DirectSourceIP != nil &&
+		hasForwardedForRemoval(existing.Spec.Headers) &&
+		existing.Spec.Timeout != nil &&
+		existing.Spec.Timeout.HTTP != nil &&
+		existing.Spec.Timeout.HTTP.IdleTimeout != nil &&
+		*existing.Spec.Timeout.HTTP.IdleTimeout == clientIdleTimeout
 	if !ownerRefMissing && specUpToDate {
 		log.V(1).Info("ClientTrafficPolicy up-to-date, skipping update", "name", ctpName)
 		return nil
@@ -153,6 +174,17 @@ func (r *HTTPRouteReconciler) ensureClientTrafficPolicy(
 		latest.Spec.TLS = desired.Spec.TLS
 		latest.Spec.PolicyTargetReferences = desired.Spec.PolicyTargetReferences
 		latest.Spec.ClientIPDetection = desired.Spec.ClientIPDetection
+		if !hasForwardedForRemoval(latest.Spec.Headers) {
+			if latest.Spec.Headers == nil {
+				latest.Spec.Headers = &egv1a1.HeaderSettings{}
+			}
+			if latest.Spec.Headers.EarlyRequestHeaders == nil {
+				latest.Spec.Headers.EarlyRequestHeaders = &egv1a1.HTTPHeaderFilter{}
+			}
+			earlyHeaders := latest.Spec.Headers.EarlyRequestHeaders
+			earlyHeaders.Remove = append(earlyHeaders.Remove, forwardedForHeader)
+		}
+		latest.Spec.Timeout = desired.Spec.Timeout
 		if !hasControllerOwnerRef(latest, gateway.UID) {
 			if err := controllerutil.SetControllerReference(gateway, latest, r.Scheme); err != nil {
 				// AlreadyOwnedError is not a conflict; RetryOnConflict will not retry it.
@@ -191,6 +223,13 @@ func (r *HTTPRouteReconciler) ensureClientTrafficPolicy(
 	}
 	log.Info("Updated ClientTrafficPolicy", "name", ctpName, "namespace", gatewayNamespace)
 	return nil
+}
+
+func hasForwardedForRemoval(headers *egv1a1.HeaderSettings) bool {
+	return headers != nil && headers.EarlyRequestHeaders != nil &&
+		slices.ContainsFunc(headers.EarlyRequestHeaders.Remove, func(header string) bool {
+			return strings.EqualFold(header, forwardedForHeader)
+		})
 }
 
 // deleteClientTrafficPolicy removes the ClientTrafficPolicy associated with a
