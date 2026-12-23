@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -108,5 +109,47 @@ func TestEnsureClientTrafficPolicyReconcilesHeaders(t *testing.T) {
 	}
 	if got := reconcile(wantWithLowercase); got.ResourceVersion != policy.ResourceVersion {
 		t.Fatal("an up-to-date policy should not be updated")
+	}
+
+	fullRemovalList := make([]string, maxHTTPHeaderFilterEntries)
+	for i := range fullRemovalList {
+		fullRemovalList[i] = "X-Other-" + strconv.Itoa(i)
+	}
+	policy.Spec.Headers.EarlyRequestHeaders.Remove = fullRemovalList
+	policy.Spec.Headers.EarlyRequestHeaders.RemoveOnMatch = nil
+	oldIdleTimeout := gwapiv1.Duration("5m")
+	policy.Spec.Timeout.HTTP.IdleTimeout = &oldIdleTimeout
+	if err := r.Update(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ensureClientTrafficPolicy(ctx, gateway); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Get(ctx, key, policy); err != nil {
+		t.Fatal(err)
+	}
+	earlyHeaders := policy.Spec.Headers.EarlyRequestHeaders
+	if len(earlyHeaders.Remove) != maxHTTPHeaderFilterEntries {
+		t.Fatalf("remove list has %d entries, want %d", len(earlyHeaders.Remove), maxHTTPHeaderFilterEntries)
+	}
+	for i, header := range fullRemovalList {
+		if earlyHeaders.Remove[i] != header {
+			t.Errorf("remove[%d] = %q, want %q", i, earlyHeaders.Remove[i], header)
+		}
+	}
+	if len(earlyHeaders.RemoveOnMatch) != 1 ||
+		earlyHeaders.RemoveOnMatch[0].Value != forwardedForHeader {
+		t.Errorf("removeOnMatch = %+v, want one exact matcher for %q",
+			earlyHeaders.RemoveOnMatch, forwardedForHeader)
+	}
+	if policy.Spec.Timeout.HTTP.IdleTimeout == nil ||
+		*policy.Spec.Timeout.HTTP.IdleTimeout != clientIdleTimeout {
+		t.Errorf("HTTP idle timeout = %v, want %q",
+			policy.Spec.Timeout.HTTP.IdleTimeout, clientIdleTimeout)
+	}
+	if policy.Spec.Timeout.HTTP.RequestHeadersReceivedTimeout == nil ||
+		*policy.Spec.Timeout.HTTP.RequestHeadersReceivedTimeout != requestHeadersReceivedTimeout {
+		t.Errorf("request headers received timeout = %v, want %q",
+			policy.Spec.Timeout.HTTP.RequestHeadersReceivedTimeout, requestHeadersReceivedTimeout)
 	}
 }

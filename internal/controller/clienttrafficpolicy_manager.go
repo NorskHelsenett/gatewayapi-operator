@@ -19,6 +19,7 @@ import (
 )
 
 const forwardedForHeader = "X-Forwarded-For"
+const maxHTTPHeaderFilterEntries = 64
 
 // clientTrafficPolicyPQCECDHCurves defines the PQC-prioritised ECDH curves applied
 // to the Gateway via a ClientTrafficPolicy. The order matters: X25519MLKEM768 is
@@ -174,15 +175,13 @@ func (r *HTTPRouteReconciler) ensureClientTrafficPolicy(
 		latest.Spec.TLS = desired.Spec.TLS
 		latest.Spec.PolicyTargetReferences = desired.Spec.PolicyTargetReferences
 		latest.Spec.ClientIPDetection = desired.Spec.ClientIPDetection
-		if !hasForwardedForRemoval(latest.Spec.Headers) {
-			if latest.Spec.Headers == nil {
-				latest.Spec.Headers = &egv1a1.HeaderSettings{}
-			}
-			if latest.Spec.Headers.EarlyRequestHeaders == nil {
-				latest.Spec.Headers.EarlyRequestHeaders = &egv1a1.HTTPHeaderFilter{}
-			}
-			earlyHeaders := latest.Spec.Headers.EarlyRequestHeaders
-			earlyHeaders.Remove = append(earlyHeaders.Remove, forwardedForHeader)
+		if latest.Spec.Headers == nil {
+			latest.Spec.Headers = &egv1a1.HeaderSettings{}
+		}
+		if !ensureForwardedForRemoval(latest.Spec.Headers) {
+			log.Error(goerrors.New("early request header removal lists are at their 64-item limits"),
+				"Unable to add X-Forwarded-For removal without exceeding ClientTrafficPolicy limits",
+				"name", ctpName)
 		}
 		if latest.Spec.Timeout == nil {
 			latest.Spec.Timeout = &egv1a1.ClientTimeout{}
@@ -232,10 +231,43 @@ func (r *HTTPRouteReconciler) ensureClientTrafficPolicy(
 }
 
 func hasForwardedForRemoval(headers *egv1a1.HeaderSettings) bool {
-	return headers != nil && headers.EarlyRequestHeaders != nil &&
-		slices.ContainsFunc(headers.EarlyRequestHeaders.Remove, func(header string) bool {
-			return strings.EqualFold(header, forwardedForHeader)
+	if headers == nil || headers.EarlyRequestHeaders == nil {
+		return false
+	}
+	earlyHeaders := headers.EarlyRequestHeaders
+	if slices.ContainsFunc(earlyHeaders.Remove, func(header string) bool {
+		return strings.EqualFold(header, forwardedForHeader)
+	}) {
+		return true
+	}
+	for _, matcher := range earlyHeaders.RemoveOnMatch {
+		if (matcher.Type == nil || *matcher.Type == egv1a1.StringMatchExact) &&
+			strings.EqualFold(matcher.Value, forwardedForHeader) {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureForwardedForRemoval(headers *egv1a1.HeaderSettings) bool {
+	if hasForwardedForRemoval(headers) {
+		return true
+	}
+	if headers.EarlyRequestHeaders == nil {
+		headers.EarlyRequestHeaders = &egv1a1.HTTPHeaderFilter{}
+	}
+	earlyHeaders := headers.EarlyRequestHeaders
+	if len(earlyHeaders.Remove) < maxHTTPHeaderFilterEntries {
+		earlyHeaders.Remove = append(earlyHeaders.Remove, forwardedForHeader)
+		return true
+	}
+	if len(earlyHeaders.RemoveOnMatch) < maxHTTPHeaderFilterEntries {
+		earlyHeaders.RemoveOnMatch = append(earlyHeaders.RemoveOnMatch, egv1a1.StringMatch{
+			Value: forwardedForHeader,
 		})
+		return true
+	}
+	return false
 }
 
 // deleteClientTrafficPolicy removes the ClientTrafficPolicy associated with a
